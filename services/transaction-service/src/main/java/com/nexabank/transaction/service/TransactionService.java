@@ -5,11 +5,11 @@ import com.nexabank.transaction.dto.*;
 import com.nexabank.transaction.event.TransactionCompletedEvent;
 import com.nexabank.transaction.exception.AccountFrozenException;
 import com.nexabank.transaction.exception.InsufficientFundsException;
+import com.nexabank.transaction.exception.SagaCompensationException;
 import com.nexabank.transaction.model.*;
 import com.nexabank.transaction.repository.TransactionRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,21 +22,29 @@ import java.util.UUID;
 /**
  * Transaction Service — core money movement business logic.
  *
- * The transfer() method is the most complex operation:
- * 1. Validate both accounts via Feign (with circuit breaker fallback)
- * 2. Check sufficient balance
- * 3. Persist Transaction + 2 LedgerEntries (@Transactional — all-or-nothing)
- * 4. Publish to Kafka (audit/notification stream)
- * 5. Dispatch to ActiveMQ (guaranteed MQ delivery)
+ * transfer() is a choreography SAGA with explicit compensation (ADR-001,
+ * hardened 2026 study lab):
+ *   Step 1  Validate both accounts via Feign (read-only, no compensation)
+ *   Step 2  Local @Transactional: TRANSACTIONS + double-entry LEDGER_ENTRIES
+ *           + OUTBOX row (ADR-002) commit/roll back atomically
+ *   Step 3  Apply balance changes in account-service via Feign — these are
+ *           OUTSIDE the DB tx, so @Transactional rollback cannot undo them.
+ *           updateBalanceOrThrow() treats the circuit-breaker FROZEN
+ *           fallback as a failure (previously it was silently ignored).
+ *   Step 4  If any Step-3/4 action fails after a balance was changed, run
+ *           COMPENSATING transactions in reverse order (restore the exact
+ *           pre-saga balances), then throw SagaCompensationException.
+ *           Compensation failure is logged at ERROR for manual reconciliation.
  *
- * SAGA PATTERN (simplified):
- * If Kafka/MQ fails AFTER the DB commit, the transaction is already recorded
- * (eventual consistency). A compensating transaction would be needed to reverse.
- * The referenceNumber UUID enables idempotency for retry scenarios.
+ * Events are no longer sent to Kafka/ActiveMQ inline: OutboxService.enqueue()
+ * writes the event in Step 2 and OutboxRelay publishes it after commit
+ * (at-least-once; consumers dedupe on referenceNumber).
  *
- * See docs/learning/03-kafka-event-streaming.md
- * See docs/learning/04-activemq-mq-messaging.md
- * See docs/learning/11-design-patterns-used.md (Saga section)
+ * Known remaining limitation (interview honesty): a JVM crash between a
+ * successful Feign balance update and the local commit can still split
+ * state — production fix is a persisted saga state table + recovery job
+ * (or reserving balances inside account-service). The outbox closes the
+ * event-loss/ghost-event holes; it does not make remote calls atomic.
  */
 @Service
 @RequiredArgsConstructor
@@ -46,8 +54,7 @@ public class TransactionService {
     private final TransactionRepository transactionRepository;
     private final LedgerService ledgerService;
     private final AccountServiceClient accountServiceClient;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
-    private final MqDispatchService mqDispatchService;
+    private final OutboxService outboxService;
 
     @Transactional
     public TransactionResponse deposit(DepositRequest request, String customerEmail) {
@@ -69,9 +76,23 @@ public class TransactionService {
         BigDecimal newBalance = account.getBalance().add(request.getAmount());
         ledgerService.recordCredit(txn.getId(), request.getAccountId(),
                 request.getAmount(), newBalance);
-        accountServiceClient.updateBalance(request.getAccountId(), Map.of("balance", newBalance));
 
-        publishEvents(txn, customerEmail);
+        // External step: balance already changed remotely if the next (local)
+        // step fails, so compensate by restoring the pre-deposit balance.
+        boolean balanceApplied = false;
+        try {
+            updateBalanceOrThrow(request.getAccountId(), newBalance);
+            balanceApplied = true;
+            enqueueEvent(txn, customerEmail);
+        } catch (RuntimeException e) {
+            if (balanceApplied) {
+                compensate(request.getAccountId(), account.getBalance(),
+                        "deposit " + txn.getReferenceNumber());
+            }
+            throw new SagaCompensationException(
+                    "Deposit saga failed for account " + request.getAccountId(), e);
+        }
+
         log.info("Deposit {} completed: ${} to account {}, new balance: {}",
                 txn.getReferenceNumber(), request.getAmount(), request.getAccountId(), newBalance);
         return toResponse(txn);
@@ -102,19 +123,32 @@ public class TransactionService {
         BigDecimal newBalance = account.getBalance().subtract(request.getAmount());
         ledgerService.recordDebit(txn.getId(), request.getAccountId(),
                 request.getAmount(), newBalance);
-        accountServiceClient.updateBalance(request.getAccountId(), Map.of("balance", newBalance));
 
-        publishEvents(txn, customerEmail);
+        boolean balanceApplied = false;
+        try {
+            updateBalanceOrThrow(request.getAccountId(), newBalance);
+            balanceApplied = true;
+            enqueueEvent(txn, customerEmail);
+        } catch (RuntimeException e) {
+            if (balanceApplied) {
+                compensate(request.getAccountId(), account.getBalance(),
+                        "withdrawal " + txn.getReferenceNumber());
+            }
+            throw new SagaCompensationException(
+                    "Withdrawal saga failed for account " + request.getAccountId(), e);
+        }
+
         log.info("Withdrawal {} completed: ${} from account {}, new balance: {}",
                 txn.getReferenceNumber(), request.getAmount(), request.getAccountId(), newBalance);
         return toResponse(txn);
     }
 
     /**
-     * Transfer — most complex operation. Demonstrates:
-     * - Cross-service validation (Feign to account-service)
-     * - @Transactional ensuring atomicity of 2 ledger entries
-     * - Both Kafka (streaming) and ActiveMQ (guaranteed delivery) publishing
+     * Transfer saga:
+     *   debit source in account-service → credit dest in account-service.
+     *   If the credit fails, COMPENSATE by re-crediting the source with its
+     *   exact pre-saga balance. If the credit succeeded but the local outbox
+     *   write fails, compensate BOTH accounts in reverse order.
      */
     @Transactional
     public TransactionResponse transfer(TransferRequest request, String customerEmail) {
@@ -143,17 +177,35 @@ public class TransactionService {
                 .createdBy(customerEmail)
                 .build());
 
-        // Double-entry: debit source, credit destination
         BigDecimal newSourceBalance = source.getBalance().subtract(request.getAmount());
         BigDecimal newDestBalance = dest.getBalance().add(request.getAmount());
         ledgerService.recordDebit(txn.getId(), request.getSourceAccountId(),
                 request.getAmount(), newSourceBalance);
         ledgerService.recordCredit(txn.getId(), request.getDestAccountId(),
                 request.getAmount(), newDestBalance);
-        accountServiceClient.updateBalance(request.getSourceAccountId(), Map.of("balance", newSourceBalance));
-        accountServiceClient.updateBalance(request.getDestAccountId(), Map.of("balance", newDestBalance));
 
-        publishEvents(txn, customerEmail);
+        boolean sourceDebited = false;
+        boolean destCredited = false;
+        try {
+            updateBalanceOrThrow(request.getSourceAccountId(), newSourceBalance);
+            sourceDebited = true;
+            updateBalanceOrThrow(request.getDestAccountId(), newDestBalance);
+            destCredited = true;
+            enqueueEvent(txn, customerEmail);
+        } catch (RuntimeException e) {
+            String saga = "transfer " + txn.getReferenceNumber();
+            if (destCredited) {
+                compensate(request.getDestAccountId(), dest.getBalance(), saga + " (dest reversal)");
+            }
+            if (sourceDebited) {
+                compensate(request.getSourceAccountId(), source.getBalance(), saga + " (source reversal)");
+            }
+            throw new SagaCompensationException(
+                    "Transfer saga failed and was compensated: " + saga
+                            + " (sourceDebited=" + sourceDebited
+                            + ", destCredited=" + destCredited + ")", e);
+        }
+
         log.info("Transfer {} completed: ${} from {} to {}",
                 txn.getReferenceNumber(), request.getAmount(),
                 request.getSourceAccountId(), request.getDestAccountId());
@@ -166,19 +218,47 @@ public class TransactionService {
                 .stream().map(this::toResponse).toList();
     }
 
-    private void publishEvents(Transaction txn, String customerEmail) {
-        TransactionCompletedEvent event = new TransactionCompletedEvent(
+    /** ADR-002: write the event to the outbox in this local tx; relay publishes after commit. */
+    private void enqueueEvent(Transaction txn, String customerEmail) {
+        outboxService.enqueue(new TransactionCompletedEvent(
                 txn.getId(), txn.getReferenceNumber(),
                 txn.getSourceAccountId(), txn.getDestAccountId(),
                 txn.getAmount(), txn.getCurrency(),
                 txn.getTransactionType(), txn.getStatus(),
                 customerEmail, Instant.now()
-        );
-        // Kafka: high-throughput streaming (6-partition topic)
-        kafkaTemplate.send("nexabank.transaction.completed",
-                txn.getReferenceNumber(), event);
-        // ActiveMQ: guaranteed point-to-point delivery
-        mqDispatchService.dispatch(event);
+        ));
+    }
+
+    /**
+     * Balance update that FAILS LOUDLY. The Feign fallback returns
+     * status=FROZEN / balance=ZERO when account-service is unreachable —
+     * the old code ignored the return value and reported success.
+     */
+    private void updateBalanceOrThrow(Long accountId, BigDecimal newBalance) {
+        AccountServiceClient.BalanceResponse resp =
+                accountServiceClient.updateBalance(accountId, Map.of("balance", newBalance));
+        if (resp == null || "FROZEN".equals(resp.getStatus())) {
+            throw new IllegalStateException("account-service balance update failed/unavailable"
+                    + " for account " + accountId + " (fallback response: " + resp + ")");
+        }
+    }
+
+    /**
+     * Compensating transaction: restore an account to its exact pre-saga
+     * balance. Best-effort by design — a failed compensation must not mask
+     * the original failure, so it is logged at ERROR with the saga id for
+     * manual reconciliation (the production equivalent is a DLQ/alert).
+     */
+    private void compensate(Long accountId, BigDecimal preSagaBalance, String sagaDescription) {
+        try {
+            updateBalanceOrThrow(accountId, preSagaBalance);
+            log.warn("Saga compensation applied for {}: account {} restored to {}",
+                    sagaDescription, accountId, preSagaBalance);
+        } catch (RuntimeException compensationFailure) {
+            log.error("MANUAL RECONCILIATION NEEDED — saga compensation failed for {}: "
+                            + "account {} should be restored to {}, error: {}",
+                    sagaDescription, accountId, preSagaBalance, compensationFailure.getMessage());
+        }
     }
 
     private void validateAccountActive(Long accountId, String status) {

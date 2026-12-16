@@ -1,6 +1,7 @@
 # ADR-002: Outbox Pattern for Guaranteed Event Delivery
 
-**Status:** Proposed (not yet implemented — planned for Phase 2)  
+**Status:** Accepted — IMPLEMENTED (2026-12-16 study lab, Week 3)  
+**Implementation:** `V3__create_outbox_events.sql`, `model/OutboxEvent.java`, `service/OutboxService.java` (in-tx enqueue), `service/OutboxRelay.java` (@Scheduled polling publisher, stamps `published_at` only after Kafka ack + MQ succeed, increments `attempts`/`last_error` on failure). `MqDispatchService.dispatchOrThrow()` added for the relay; legacy swallowing `dispatch()` retained. Tests: `OutboxRelayTest` (publish+stamp, MQ-failure retry, empty no-op).
 **Date:** 2024-11-01  
 **Deciders:** Architecture Lead  
 **Ticket:** NEXA-91  

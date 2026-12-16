@@ -1,6 +1,7 @@
 # ADR-001: Saga Pattern for Distributed Transfer Transactions
 
-**Status:** Accepted  
+**Status:** Accepted — PARTIALLY SUPERSEDED by ADR-002 (implemented 2026-12-16)  
+**Update:** (1) Kafka/ActiveMQ are no longer published inline inside `@Transactional` — events go through the transactional outbox (ADR-002), eliminating ghost/lost events. (2) Compensation is now REAL for the Feign balance step: `TransactionService.updateBalanceOrThrow()` treats the circuit-breaker FROZEN fallback as a failure (previously ignored) and `compensate()` restores exact pre-saga balances in reverse order before throwing `SagaCompensationException`. Remaining limitation: a JVM crash between a successful Feign update and local commit still needs a persisted saga-state/recovery job.  
 **Date:** 2024-11-01  
 **Deciders:** Architecture Lead, Transaction Squad Lead  
 **Ticket:** NEXA-89

@@ -6,6 +6,7 @@ import com.nexabank.transaction.dto.TransactionResponse;
 import com.nexabank.transaction.dto.TransferRequest;
 import com.nexabank.transaction.dto.WithdrawalRequest;
 import com.nexabank.transaction.exception.InsufficientFundsException;
+import com.nexabank.transaction.exception.SagaCompensationException;
 import com.nexabank.transaction.model.TransactionStatus;
 import com.nexabank.transaction.model.TransactionType;
 import com.nexabank.transaction.repository.TransactionRepository;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.kafka.core.KafkaTemplate;
 
 import java.math.BigDecimal;
 import java.util.Map;
@@ -30,8 +30,7 @@ class TransactionServiceTest {
     @Mock private TransactionRepository transactionRepository;
     @Mock private LedgerService ledgerService;
     @Mock private AccountServiceClient accountServiceClient;
-    @Mock private KafkaTemplate<String, Object> kafkaTemplate;
-    @Mock private MqDispatchService mqDispatchService;
+    @Mock private OutboxService outboxService;
 
     private TransactionService transactionService;
 
@@ -39,7 +38,7 @@ class TransactionServiceTest {
     void setUp() {
         transactionService = new TransactionService(
                 transactionRepository, ledgerService, accountServiceClient,
-                kafkaTemplate, mqDispatchService);
+                outboxService);
     }
 
     @Test
@@ -107,12 +106,12 @@ class TransactionServiceTest {
 
         assertThat(response.getTransactionType()).isEqualTo(TransactionType.TRANSFER);
         assertThat(response.getStatus()).isEqualTo(TransactionStatus.COMPLETED);
-        verify(kafkaTemplate).send(eq("nexabank.transaction.completed"), any(), any());
-        verify(mqDispatchService).dispatch(any());
+        // ADR-002: event is written to the outbox in-tx, NOT sent inline to Kafka/MQ
+        verify(outboxService).enqueue(any());
     }
 
     @Test
-    void deposit_publishesKafkaEvent() {
+    void deposit_enqueuesOutboxEvent() {
         DepositRequest req = new DepositRequest();
         req.setAccountId(1L);
         req.setAmount(new BigDecimal("100.00"));
@@ -123,7 +122,59 @@ class TransactionServiceTest {
 
         transactionService.deposit(req, "user@nexabank.com");
 
-        verify(kafkaTemplate).send(eq("nexabank.transaction.completed"), any(), any());
+        verify(outboxService).enqueue(any());
+    }
+
+    @Test
+    void transfer_destCreditFails_compensatesSourceAndThrows() {
+        TransferRequest req = new TransferRequest();
+        req.setSourceAccountId(1L);
+        req.setDestAccountId(2L);
+        req.setAmount(new BigDecimal("300.00"));
+        req.setDescription("Rent");
+
+        mockBalance(1L, "1000.00");
+        mockBalance(2L, "500.00");
+        mockSaveTransaction();
+        // source debit succeeds, dest credit throws, compensation re-credits source
+        when(accountServiceClient.updateBalance(eq(1L), any(Map.class)))
+                .thenReturn(com.nexabank.transaction.client.AccountServiceClient.BalanceResponse.builder()
+                        .accountId(1L).status("ACTIVE").build());
+        when(accountServiceClient.updateBalance(eq(2L), any(Map.class)))
+                .thenThrow(new RuntimeException("account-service 500 on dest credit"));
+
+        assertThatThrownBy(() -> transactionService.transfer(req, "alice@nexabank.com"))
+                .isInstanceOf(SagaCompensationException.class);
+
+        // 2 calls to source: debit (700) + compensation back to pre-saga 1000.00
+        verify(accountServiceClient, times(2)).updateBalance(eq(1L), any(Map.class));
+        verify(accountServiceClient, times(1)).updateBalance(eq(2L), any(Map.class));
+        verifyNoInteractions(outboxService);
+    }
+
+    @Test
+    void transfer_destFallbackFrozen_treatedAsFailureAndCompensates() {
+        TransferRequest req = new TransferRequest();
+        req.setSourceAccountId(1L);
+        req.setDestAccountId(2L);
+        req.setAmount(new BigDecimal("300.00"));
+        req.setDescription("Rent");
+
+        mockBalance(1L, "1000.00");
+        mockBalance(2L, "500.00");
+        mockSaveTransaction();
+        when(accountServiceClient.updateBalance(eq(1L), any(Map.class)))
+                .thenReturn(com.nexabank.transaction.client.AccountServiceClient.BalanceResponse.builder()
+                        .accountId(1L).status("ACTIVE").build());
+        // Circuit-breaker fallback: previously silently ignored -> false success
+        when(accountServiceClient.updateBalance(eq(2L), any(Map.class)))
+                .thenReturn(com.nexabank.transaction.client.AccountServiceClient.BalanceResponse.unavailable());
+
+        assertThatThrownBy(() -> transactionService.transfer(req, "alice@nexabank.com"))
+                .isInstanceOf(SagaCompensationException.class);
+
+        verify(accountServiceClient, times(2)).updateBalance(eq(1L), any(Map.class));
+        verifyNoInteractions(outboxService);
     }
 
     private void mockBalance(Long accountId, String balance) {
@@ -134,8 +185,8 @@ class TransactionServiceTest {
     }
 
     private void mockUpdateBalance(Long accountId, String newBalance) {
-        var balanceResponse = mock(com.nexabank.transaction.client.AccountServiceClient.BalanceResponse.class);
-        when(balanceResponse.getBalance()).thenReturn(new BigDecimal(newBalance));
+        var balanceResponse = com.nexabank.transaction.client.AccountServiceClient.BalanceResponse.builder()
+                .accountId(accountId).balance(new BigDecimal(newBalance)).status("ACTIVE").build();
         when(accountServiceClient.updateBalance(eq(accountId), any(Map.class))).thenReturn(balanceResponse);
     }
 

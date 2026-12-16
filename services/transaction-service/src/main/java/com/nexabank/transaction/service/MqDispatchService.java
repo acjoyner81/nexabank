@@ -32,14 +32,20 @@ public class MqDispatchService {
 
     public void dispatch(TransactionCompletedEvent event) {
         try {
-            jmsTemplate.convertAndSend(transactionEventsQueue, event);
-            log.info("MQ: dispatched transaction {} to queue {}",
-                    event.referenceNumber(), transactionEventsQueue);
+            dispatchOrThrow(event);
         } catch (Exception e) {
-            // MQ dispatch failure should NOT roll back the DB transaction
-            // Log and continue — Kafka already provides the audit trail
+            // Legacy fire-and-forget path: MQ failure must NOT roll back the DB
+            // transaction. The OutboxRelay uses dispatchOrThrow() instead so a
+            // failed MQ send leaves the outbox row pending for retry.
             log.error("MQ dispatch failed for transaction {}: {}",
                     event.referenceNumber(), e.getMessage());
         }
+    }
+
+    /** Throwing variant for the OutboxRelay (at-least-once: retry until sent). */
+    public void dispatchOrThrow(TransactionCompletedEvent event) {
+        jmsTemplate.convertAndSend(transactionEventsQueue, event);
+        log.info("MQ: dispatched transaction {} to queue {}",
+                event.referenceNumber(), transactionEventsQueue);
     }
 }
