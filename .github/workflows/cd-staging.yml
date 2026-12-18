@@ -12,7 +12,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ${{ github.repository_owner }}/nexabank
+  IMAGE_PREFIX: ${{ github.repository_owner }}/nexabank  # => ghcr.io/acjoyner81/nexabank/<service> (repo-linked packages: GITHUB_TOKEN gets write)
 
 jobs:
   deploy-staging:
@@ -60,7 +60,7 @@ jobs:
           TAG="${GITHUB_SHA::7}"
           for SVC in "${SERVICES[@]}"; do
             NAME=$(basename "$SVC")
-            IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${NAME}"
+            IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${NAME}"
             docker build -t "${IMAGE}:${TAG}" -t "${IMAGE}:staging-latest" "./${SVC}"
             docker push "${IMAGE}:${TAG}"
             docker push "${IMAGE}:staging-latest"

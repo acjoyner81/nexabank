@@ -11,7 +11,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ${{ github.repository_owner }}/nexabank
+  IMAGE_PREFIX: ${{ github.repository_owner }}/nexabank  # => ghcr.io/acjoyner81/nexabank/<service> (repo-linked packages: GITHUB_TOKEN gets write)
 
 jobs:
   deploy-dev:
@@ -56,14 +56,14 @@ jobs:
           SHORT_SHA="${GITHUB_SHA::7}"
           for SVC in "${SERVICES[@]}"; do
             NAME=$(basename "$SVC")
-            IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${NAME}"
+            IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${NAME}"
             docker build -t "${IMAGE}:${SHORT_SHA}" -t "${IMAGE}:dev-latest" "./${SVC}"
             docker push "${IMAGE}:${SHORT_SHA}"
             docker push "${IMAGE}:dev-latest"
           done
           # Python AI layer
-          docker build -t "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-ai-layer:${SHORT_SHA}" ./ai-layer
-          docker push "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-ai-layer:${SHORT_SHA}"
+          docker build -t "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/ai-layer:${SHORT_SHA}" ./ai-layer
+          docker push "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/ai-layer:${SHORT_SHA}"
 
       - name: Deploy to dev environment
         run: |
