@@ -58,12 +58,24 @@ jobs:
             "services/loan-service"
           )
           TAG="${GITHUB_SHA::7}"
+          # GHCR quirk observed 2026-12-18: first manifest push to a newly-created
+          # package returns "denied"; the package is created by the layer upload
+          # and the immediate retry succeeds. Retry pushes up to 3x.
+          push_with_retry() {
+            local ref="$1" attempt
+            for attempt in 1 2 3; do
+              if docker push "$ref"; then return 0; fi
+              echo "push to $ref denied/failed (attempt $attempt) — retrying..."
+              sleep 2
+            done
+            return 1
+          }
           for SVC in "${SERVICES[@]}"; do
             NAME=$(basename "$SVC")
             IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${NAME}"
             docker build -t "${IMAGE}:${TAG}" -t "${IMAGE}:staging-latest" "./${SVC}"
-            docker push "${IMAGE}:${TAG}"
-            docker push "${IMAGE}:staging-latest"
+            push_with_retry "${IMAGE}:${TAG}"
+            push_with_retry "${IMAGE}:staging-latest"
           done
 
       - name: Deploy to staging

@@ -54,16 +54,17 @@ jobs:
             "services/loan-service"
           )
           SHORT_SHA="${GITHUB_SHA::7}"
+          push_with_retry() { local ref="$1" attempt; for attempt in 1 2 3; do if docker push "$ref"; then return 0; fi; echo "push to $ref denied/failed (attempt $attempt) — retrying..."; sleep 2; done; return 1; }
           for SVC in "${SERVICES[@]}"; do
             NAME=$(basename "$SVC")
             IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${NAME}"
             docker build -t "${IMAGE}:${SHORT_SHA}" -t "${IMAGE}:dev-latest" "./${SVC}"
-            docker push "${IMAGE}:${SHORT_SHA}"
-            docker push "${IMAGE}:dev-latest"
+            push_with_retry "${IMAGE}:${SHORT_SHA}"
+            push_with_retry "${IMAGE}:dev-latest"
           done
           # Python AI layer
           docker build -t "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/ai-layer:${SHORT_SHA}" ./ai-layer
-          docker push "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/ai-layer:${SHORT_SHA}"
+          push_with_retry "${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/ai-layer:${SHORT_SHA}"
 
       - name: Deploy to dev environment
         run: |
