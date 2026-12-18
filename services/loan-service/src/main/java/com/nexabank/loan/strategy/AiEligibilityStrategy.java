@@ -4,6 +4,7 @@ import com.nexabank.loan.dto.EligibilityResult;
 import com.nexabank.loan.dto.LoanApplicationRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -26,7 +27,6 @@ import java.util.Map;
  * See docs/learning/11-design-patterns-used.md
  */
 @Component("aiStrategy")
-@RequiredArgsConstructor
 @Slf4j
 public class AiEligibilityStrategy implements LoanEligibilityStrategy {
 
@@ -36,7 +36,7 @@ public class AiEligibilityStrategy implements LoanEligibilityStrategy {
     @Value("${ai-layer.url:http://localhost:8000}")
     private String aiLayerUrl;
 
-    public AiEligibilityStrategy(RestClient restClient, LoanEligibilityStrategy fallback) {
+    public AiEligibilityStrategy(RestClient restClient, @Qualifier("ruleBasedStrategy") LoanEligibilityStrategy fallback) {
         this.restClient = restClient;
         this.fallback = fallback;
     }
