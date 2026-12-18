@@ -79,7 +79,18 @@ jobs:
           done
 
       - name: Deploy to staging
-        run: docker compose -f docker-compose.staging.yml up -d  # v2 plugin; v1 docker-compose binary removed from runners
+        run: |
+          # v2 plugin; v1 docker-compose binary removed from runners.
+          # Kafka sometimes exits (1) on first start racing Zookeeper — log + one retry.
+          docker compose -f docker-compose.staging.yml up -d || {
+            echo "--- first up failed, dumping kafka logs ---"
+            docker compose -f docker-compose.staging.yml logs --tail=200 kafka || true
+            docker compose -f docker-compose.staging.yml up -d || {
+              echo "--- retry failed, dumping kafka + gateway logs ---"
+              docker compose -f docker-compose.staging.yml logs --tail=200 kafka api-gateway || true
+              exit 1
+            }
+          }
         env:
           JWT_SECRET: ${{ secrets.JWT_SECRET_STAGING }}
 
