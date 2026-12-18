@@ -79,7 +79,7 @@ jobs:
           done
 
       - name: Deploy to staging
-        run: docker-compose -f docker-compose.staging.yml up -d
+        run: docker compose -f docker-compose.staging.yml up -d  # v2 plugin; v1 docker-compose binary removed from runners
         env:
           JWT_SECRET: ${{ secrets.JWT_SECRET_STAGING }}
 

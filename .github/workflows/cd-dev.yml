@@ -69,6 +69,6 @@ jobs:
       - name: Deploy to dev environment
         run: |
           echo "Deploying to dev with docker-compose..."
-          docker-compose up -d --build
+          docker compose up -d --build
         env:
           JWT_SECRET: ${{ secrets.JWT_SECRET_DEV }}
