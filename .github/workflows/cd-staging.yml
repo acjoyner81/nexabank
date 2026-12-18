@@ -12,7 +12,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ${{ github.repository_owner }}/nexabank  # => ghcr.io/acjoyner81/nexabank/<service> (repo-linked packages: GITHUB_TOKEN gets write)
+  IMAGE_PREFIX: ${{ github.repository_owner }}/nexabank-app  # fresh repo-linked GHCR namespace (ghcr.io/acjoyner81/nexabank-app/<service>)
 
 jobs:
   deploy-staging:

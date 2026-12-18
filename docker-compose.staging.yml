@@ -1,5 +1,5 @@
 # NexaBank STAGING compose (generated from docker-compose.yml).
-# Java services pull ghcr.io/acjoyner81/nexabank/<service>:staging-latest (pushed by CD staging workflow).
+# Java services pull ghcr.io/acjoyner81/nexabank-app/<service>:staging-latest (pushed by CD staging workflow).
 # Infra (postgres/kafka/activemq) unchanged. NOTE: JWT_SECRET injected by workflow from secrets.JWT_SECRET_STAGING.
 services:
   postgres:
@@ -85,7 +85,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-    image: ghcr.io/acjoyner81/nexabank/eureka-server:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/eureka-server:staging-latest
   config-server:
     container_name: nexabank-config
     ports:
@@ -104,7 +104,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-    image: ghcr.io/acjoyner81/nexabank/config-server:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/config-server:staging-latest
   api-gateway:
     container_name: nexabank-gateway
     ports:
@@ -118,7 +118,7 @@ services:
       EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka/
       CONFIG_SERVER_URL: http://config-server:8888
       JWT_SECRET: ${JWT_SECRET:-nexabank-dev-secret-at-least-256-bits-long!}
-    image: ghcr.io/acjoyner81/nexabank/api-gateway:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/api-gateway:staging-latest
   account-service:
     container_name: nexabank-accounts
     ports:
@@ -141,7 +141,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       JWT_SECRET: ${JWT_SECRET:-nexabank-dev-secret-at-least-256-bits-long!}
       SERVER_PORT: 8081
-    image: ghcr.io/acjoyner81/nexabank/account-service:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/account-service:staging-latest
   transaction-service:
     container_name: nexabank-transactions
     ports:
@@ -164,7 +164,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ACTIVEMQ_BROKER_URL: tcp://activemq:61616
       SERVER_PORT: 8082
-    image: ghcr.io/acjoyner81/nexabank/transaction-service:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/transaction-service:staging-latest
   notification-service:
     container_name: nexabank-notifications
     ports:
@@ -189,7 +189,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       ACTIVEMQ_BROKER_URL: tcp://activemq:61616
       SERVER_PORT: 8083
-    image: ghcr.io/acjoyner81/nexabank/notification-service:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/notification-service:staging-latest
   loan-service:
     container_name: nexabank-loans
     ports:
@@ -212,7 +212,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       AI_LAYER_URL: http://ai-layer:8000
       SERVER_PORT: 8084
-    image: ghcr.io/acjoyner81/nexabank/loan-service:staging-latest
+    image: ghcr.io/acjoyner81/nexabank-app/loan-service:staging-latest
   ai-layer:
     build:
       context: ./ai-layer
