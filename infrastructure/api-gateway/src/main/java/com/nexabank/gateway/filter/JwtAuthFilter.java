@@ -69,7 +69,7 @@ public class JwtAuthFilter extends AbstractGatewayFilterFactory<JwtAuthFilter.Co
                 ServerHttpRequest mutatedRequest = request.mutate()
                         .header("X-User-Email", claims.getSubject())
                         .header("X-User-Roles", claims.get("roles", String.class))
-                        .header("X-User-Id", claims.get("userId", String.class))
+                        .header("X-User-Id", String.valueOf(claims.get("userId"))) // claim may be String or numeric Long
                         .build();
 
                 return chain.filter(exchange.mutate().request(mutatedRequest).build());

@@ -10,6 +10,7 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.UUID;
 
 /**
  * JWT Service — Token generation and validation.
@@ -40,7 +41,10 @@ public class JwtService {
 
         return Jwts.builder()
                 .subject(email)
-                .claim("userId", userId.toString())
+                // numeric claim (typed) + jti: without a unique id, two tokens minted
+                // in the same second for the same user are byte-identical
+                .id(UUID.randomUUID().toString())
+                .claim("userId", userId)
                 .claim("roles", "ROLE_CUSTOMER")
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plusMillis(expirationMs)))

@@ -3,6 +3,7 @@ package com.nexabank.account.service;
 import com.nexabank.account.dto.AccountResponse;
 import com.nexabank.account.dto.BalanceResponse;
 import com.nexabank.account.exception.AccountNotFoundException;
+import com.nexabank.account.mapper.AccountMapperImpl;
 import com.nexabank.account.model.*;
 import com.nexabank.account.repository.AccountRepository;
 import com.nexabank.account.repository.CustomerRepository;
@@ -35,7 +36,7 @@ class AccountServiceTest {
 
     @BeforeEach
     void setUp() {
-        accountService = new AccountService(accountRepository, customerRepository, accountNumberFactory, null);
+        accountService = new AccountService(accountRepository, customerRepository, accountNumberFactory, new AccountMapperImpl());
 
         testCustomer = Customer.builder()
                 .id(1L).email("alice@nexabank.com")
@@ -74,7 +75,7 @@ class AccountServiceTest {
 
     @Test
     void getAccount_unknownId_throwsAccountNotFoundException() {
-        when(accountRepository.findById(999L)).thenReturn(Optional.empty());
+        when(accountRepository.findByIdWithCustomer(999L)).thenReturn(Optional.empty()); // getAccount() uses the fetch-join query
 
         assertThatThrownBy(() -> accountService.getAccount(999L))
                 .isInstanceOf(AccountNotFoundException.class);

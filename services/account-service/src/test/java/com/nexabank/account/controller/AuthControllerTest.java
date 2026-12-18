@@ -34,7 +34,7 @@ class AuthControllerTest {
 
     @Test
     @WithMockUser
-    void register_validRequest_returns200WithToken() throws Exception {
+    void register_validRequest_returns201WithToken() throws Exception {
         AuthResponse response = AuthResponse.builder()
                 .token("jwt-token").tokenType("Bearer")
                 .expiresAt(Instant.now().plusSeconds(3600))
@@ -46,7 +46,7 @@ class AuthControllerTest {
                         .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(validRegisterRequest())))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated()) // @ResponseStatus(HttpStatus.CREATED) on register
                 .andExpect(jsonPath("$.token").value("jwt-token"))
                 .andExpect(jsonPath("$.email").value("alice@nexabank.com"));
     }

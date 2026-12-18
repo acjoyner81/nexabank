@@ -62,7 +62,7 @@ class LoanApplicationServiceTest {
         LoanApplicationResponse response = loanApplicationService.apply(req);
 
         assertThat(response.getAiDecision()).isEqualTo("ELIGIBLE");
-        assertThat(response.getStatus()).isEqualTo(LoanStatus.AI_REVIEW);
+        assertThat(response.getStatus()).isEqualTo(LoanStatus.APPROVED); // ELIGIBLE -> APPROVED; only REVIEW/unknown -> AI_REVIEW
         verify(kafkaTemplate).send(eq("nexabank.loan.status.changed"), any(), any());
     }
 
