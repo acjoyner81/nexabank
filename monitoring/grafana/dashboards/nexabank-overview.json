@@ -1,0 +1,31 @@
+{
+  "title": "NexaBank — Spring Boot Services Overview",
+  "uid": "nexabank-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {"from": "now-30m", "to": "now"},
+  "panels": [
+    {"id":1,"type":"timeseries","title":"HTTP request rate by service (req/s)","gridPos":{"x":0,"y":0,"w":12,"h":8},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"sum by (instance) (rate(http_server_requests_seconds_count{job=\"nexabank-services\"}[1m]))","legendFormat":"{{instance}}"}]},
+    {"id":2,"type":"timeseries","title":"HTTP p95 latency by service (s)","gridPos":{"x":12,"y":0,"w":12,"h":8},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"histogram_quantile(0.95, sum by (instance, le) (rate(http_server_requests_seconds_bucket{job=\"nexabank-services\"}[1m])))","legendFormat":"{{instance}} p95"}]},
+    {"id":3,"type":"timeseries","title":"HTTP 5xx rate (errors/s)","gridPos":{"x":0,"y":8,"w":12,"h":8},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"sum by (instance) (rate(http_server_requests_seconds_count{job=\"nexabank-services\",status=~\"5..\"}[1m]))","legendFormat":"{{instance}} 5xx"}]},
+    {"id":4,"type":"timeseries","title":"JVM heap used by service (MB)","gridPos":{"x":12,"y":8,"w":12,"h":8},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"sum by (instance) (jvm_memory_used_bytes{area=\"heap\"})/1048576","legendFormat":"{{instance}}"}]},
+    {"id":5,"type":"timeseries","title":"Hikari active connections","gridPos":{"x":0,"y":16,"w":12,"h":8},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"sum by (instance) (hikaricp_connections_active)","legendFormat":"{{instance}} active"}]},
+    {"id":6,"type":"timeseries","title":"Process CPU %","gridPos":{"x":12,"y":16,"w":12,"h":8},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"sum by (instance) (process_cpu_usage) * 100","legendFormat":"{{instance}}"}]},
+    {"id":7,"type":"stat","title":"Up targets","gridPos":{"x":0,"y":24,"w":24,"h":4},
+     "datasource":{"type":"prometheus","uid":"prometheus"},
+     "targets":[{"expr":"count(up{job=\"nexabank-services\"} == 1)","legendFormat":"services up"}]}
+  ]
+}
