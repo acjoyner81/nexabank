@@ -72,16 +72,17 @@ public TransactionResponse transfer(TransferRequest request) {
 ### Step 2: Polling Publisher reads OUTBOX and publishes to Kafka
 
 ```java
-// New component: OutboxPublisher.java
-@Scheduled(fixedDelay = 1000) // every 1 second
+// New component: OutboxRelay.java (actual class name)
+@Scheduled(fixedDelayString = "${outbox.relay.delay-ms:1000}") // every 1 second by default
 @Transactional
 public void publishPending() {
-    List<OutboxEvent> pending = outboxRepository.findByPublishedAtIsNull();
-    for (OutboxEvent event : pending) {
-        kafkaTemplate.send(topicFor(event.getEventType()), event.getAggregateId(), event.getPayload());
-        event.setPublishedAt(Instant.now());
-        outboxRepository.save(event);
-    }
+    List<OutboxEvent> pending =
+        outboxEventRepository.findByPublishedAtIsNullOrderByCreatedAtAsc()
+            .stream().limit(BATCH_SIZE /* 50 */).toList();
+    for (OutboxEvent row : pending) {
+        // send to Kafka (wait for broker ack), then MQ dispatchOrThrow...
+        // ... only then set row.setPublishedAt(Instant.now()) and save
+        // on any failure: attempts++, last_error set, row stays pending
 }
 ```
 
@@ -93,8 +94,9 @@ Old approach (ADR-001):
 
 Outbox approach (ADR-002):
   DB commit includes OUTBOX row — atomic
-  Polling publisher reads OUTBOX rows and publishes to Kafka — at least once
-  Consumer uses CORRELATION_ID for idempotency — effectively exactly once
+  Polling publisher reads OUTBOX rows and publishes to Kafka/ActiveMQ — at least once
+  Duplicates possible if a crash lands between Kafka send and the published_at stamp;
+  consumers dedupe on referenceNumber (and CORRELATION_ID for notification rows)
 ```
 
 ---

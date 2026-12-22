@@ -14,8 +14,8 @@ The `transfer` operation in `transaction-service` touches multiple systems:
 1. Reads account balance from `account-service` (Feign HTTP call)
 2. Writes `TRANSACTIONS` record in the transaction-service database
 3. Writes two `LEDGER_ENTRIES` records in the transaction-service database
-4. Publishes a `TransactionCompletedEvent` to Kafka (`nexabank.transaction.completed`)
-5. Publishes the same event to ActiveMQ (`nexabank.transaction.events`)
+4. Writes a `TransactionCompletedEvent` row to the OUTBOX (`OUTBOX_EVENTS`, ADR-002) — published to Kafka/ActiveMQ by the polling relay after the local commit
+5. (Removed: inline Kafka/ActiveMQ publishes are gone; superseded by ADR-002 outbox)
 
 A traditional ACID transaction cannot span across a Feign HTTP call or a Kafka publish — these are network operations outside the database transaction scope. This raises the question: **how do we guarantee consistency across these steps when any one of them can fail?**
 
@@ -48,22 +48,27 @@ Break the operation into sequential steps, each with a compensating action. Use 
 Implement the transfer as a **Choreography-based Saga** with local transaction rollback via `@Transactional`.
 
 ```
-Transfer Saga Steps:
+Transfer Saga Steps (current, hardened 2026-12-22):
+  0. Persist saga intent (TX_SAGA_STATES row, own committed tx — SagaStateService.begin)
   1. Validate source account balance (Feign → account-service)
      Compensating action: none (read-only)
-
   2. BEGIN local @Transactional
      a. Persist TRANSACTIONS row (status=PENDING)
      b. Persist two LEDGER_ENTRIES rows (DEBIT + CREDIT)
-     c. Publish to Kafka (nexabank.transaction.completed)
-     d. Publish to ActiveMQ (nexabank.transaction.events)
-     e. Update TRANSACTIONS row status → COMPLETED
-     If any of a–e throws → Spring rolls back a, b, e atomically
-     NOTE: Kafka and ActiveMQ publishes (c, d) are NOT rolled back by the DB transaction
+     c. Write OUTBOX row (ADR-002) — published by OutboxRelay after commit
+     d. Update TRANSACTIONS row status → COMPLETED
+     If any of a–d throws → Spring rolls back a, b, d atomically
   3. END @Transactional — commit
+  4. Apply remote (Feign) balance changes in account-service
+     (updateBalanceOrThrow for source then dest) — outside the DB tx
+  5. On failure after step 4: compensate BOTH accounts in reverse order
+     (restore exact pre-saga balances), then `SagaStateService.rollback(txRef)`
+  6. On success: `SagaStateService.complete(txRef)` joins the local tx
 ```
 
-**Accepted limitation:** If the DB commit succeeds but the process crashes before Kafka/JMS publish, the event is lost. This is acceptable for the MVP demo application. For production hardening, ADR-002 (Outbox Pattern) resolves this gap.
+**Resolved limitations (2026-12-22):**
+- Inline Kafka/ActiveMQ publishes inside the `@Transactional` boundary: resolved by ADR-002 (outbox) — the outbox closes ghost/lost event windows.
+- Crash between a remote (Feign) update and the local commit: resolved by the saga-intent table `TX_SAGA_STATES` + `SagaStateRecoveryRunner` (see Update).
 
 ---
 
@@ -76,13 +81,14 @@ Transfer Saga Steps:
 - Clear, readable `TransactionService.transfer()` method
 
 **Negative:**
-- Risk of event being published before the DB transaction commits (if Kafka publish succeeds but DB commit fails, a ghost event exists in Kafka)
-- In the current implementation, Kafka/ActiveMQ publish happens inside the `@Transactional` boundary — this means if the DB commit rolls back, the Kafka message may already be in flight
-- This "at least once / at most once" ambiguity is the exact problem the Outbox pattern solves
+- Remote (Feign) balance updates are outside the DB transaction, so a crash can split state (remote changed, local tx rolled back) — resolved by `TX_SAGA_STATES` + `SagaStateRecoveryRunner`
+- The "at least once / at most once" ambiguity for events is the exact problem the Outbox pattern solves (ADR-002)
 
 **Mitigations in place:**
+- `OUTBOX_EVENTS` table — events published only after the local commit; duplicates handled by consumer dedupe on `referenceNumber`
 - `CORRELATION_ID` column on `NOTIFICATIONS` table — allows idempotent processing (if a duplicate event arrives, check by `CORRELATION_ID` before inserting)
 - `REFERENCE_NUMBER UNIQUE` constraint on `TRANSACTIONS` — prevents duplicate transaction records
+- `TX_SAGA_STATES` saga-intent rows with pre-saga balance snapshots — startup recovery rolls remote changes back to the snapshot if the local tx never committed
 
 ---
 
@@ -92,3 +98,4 @@ This ADR should be revisited when:
 - Transaction volume exceeds 100 TPS in any environment
 - A duplicate notification incident is reported in production
 - The Outbox pattern (ADR-002) is implemented
+- The saga crash-recovery work (V4 `TX_SAGA_STATES`) changes again

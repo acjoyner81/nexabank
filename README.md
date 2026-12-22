@@ -319,7 +319,8 @@ nexabank-platform/
         ├── 08-feign-circuit-breaker.md
         ├── 09-angular-standalone-components.md
         ├── 10-ci-cd-jenkins-github-actions.md
-        └── 11-design-patterns-used.md
+        ├── 11-design-patterns-used.md
+        └── 12-saga-outbox-implementation-guide.md
 ```
 
 ---
@@ -334,7 +335,7 @@ nexabank-platform/
 | Eureka Server | JUnit 5 + @SpringBootTest | ✅ Context smoke test |
 | Config Server | JUnit 5 + @SpringBootTest | ✅ Context smoke test |
 | Account Service | JUnit 5 + Mockito + MockMvc | ✅ Auth, Account, JWT, factory, controllers |
-| Transaction Service | JUnit 5 + Mockito | ✅ Ledger, transactions, deposit/withdrawal/transfer |
+| Transaction Service | JUnit 5 + Mockito | ✅ Ledger, transactions, deposit/withdrawal/transfer, saga crash recovery (`SagaStateServiceTest`, `SagaStateRecoveryRunnerTest`) |
 | Notification Service | JUnit 5 + Mockito | ✅ Service, Kafka handler, JMS handler |
 | Loan Service | JUnit 5 + Mockito | ✅ Rule strategy, AI strategy, service, controller |
 | AI Layer | pytest + httpx TestClient | ✅ Scorer logic, all API endpoints |
@@ -459,7 +460,7 @@ All generated reports are written to the `reports/` directory at the project roo
 | Event-Driven / Observer | `KafkaEventHandler.java`, `JmsEventHandler.java` | Async decoupling of transaction and notification |
 | Strategy | `AiEligibilityStrategy.java` + `RuleBasedEligibilityStrategy.java` | Swappable loan scoring algorithms |
 | Factory | `AccountNumberFactory.java` | Centralized account number generation |
-| Saga | `TransactionService.transfer()` | Distributed transaction management |
+| Saga | `TransactionService.transfer()` (+ `SagaStateRecoveryRunner` crash recovery via `TX_SAGA_STATES`) | Distributed transaction management with explicit compensation and crash recovery |
 | RFC 7807 Problem Detail | `GlobalExceptionHandler.java` (all services) | Standardized error response format |
 
 ---
@@ -479,6 +480,7 @@ This application was designed to cover every concept commonly found in senior ba
 - **Jenkins + GitHub Actions** — parallel quality stages, branch-conditional deployment, manual approval gates
 - **Angular 17** — standalone components, functional interceptors, reactive forms, Angular Material
 - **Offshore/onshore delivery** — service ownership matrix, branching conventions, escalation paths
+- **Saga crash recovery** — every saga persists a `TX_SAGA_STATES` intent row before remote updates; `SagaStateRecoveryRunner` heals JVM crashes between a remote update and the local commit
 
 ---
 
