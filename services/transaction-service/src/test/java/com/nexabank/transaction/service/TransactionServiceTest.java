@@ -31,6 +31,7 @@ class TransactionServiceTest {
     @Mock private LedgerService ledgerService;
     @Mock private AccountServiceClient accountServiceClient;
     @Mock private OutboxService outboxService;
+    @Mock private SagaStateService sagaStateService;
 
     private TransactionService transactionService;
 
@@ -38,7 +39,7 @@ class TransactionServiceTest {
     void setUp() {
         transactionService = new TransactionService(
                 transactionRepository, ledgerService, accountServiceClient,
-                outboxService);
+                outboxService, sagaStateService);
     }
 
     @Test

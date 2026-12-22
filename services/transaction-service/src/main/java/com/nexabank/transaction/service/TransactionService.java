@@ -40,11 +40,14 @@ import java.util.UUID;
  * writes the event in Step 2 and OutboxRelay publishes it after commit
  * (at-least-once; consumers dedupe on referenceNumber).
  *
- * Known remaining limitation (interview honesty): a JVM crash between a
- * successful Feign balance update and the local commit can still split
- * state — production fix is a persisted saga state table + recovery job
- * (or reserving balances inside account-service). The outbox closes the
- * event-loss/ghost-event holes; it does not make remote calls atomic.
+ * Crash recovery (2026 hardening, quiz Q5): every saga first persists a
+ * SagaState row (TX_SAGA_STATES) in its own committed transaction
+ * (SagaStateService.begin, REQUIRES_NEW) before any remote balance update.
+ * A JVM crash between a remote update and the local commit is then healed
+ * by SagaStateRecoveryRunner at startup: if the local transaction never
+ * committed, remote balance changes are rolled back to the pre-saga
+ * snapshot (idempotent absolute balance set); if it did commit, the saga
+ * is marked COMPLETED.
  */
 @Service
 @RequiredArgsConstructor
@@ -55,6 +58,7 @@ public class TransactionService {
     private final LedgerService ledgerService;
     private final AccountServiceClient accountServiceClient;
     private final OutboxService outboxService;
+    private final SagaStateService sagaStateService;
 
     @Transactional
     public TransactionResponse deposit(DepositRequest request, String customerEmail) {
@@ -62,8 +66,13 @@ public class TransactionService {
                 accountServiceClient.getBalance(request.getAccountId());
         validateAccountActive(request.getAccountId(), account.getStatus());
 
+        // Persist the saga intent (own committed tx) before any remote
+        // balance update, so a crash can be recovered at startup.
+        String refNumber = UUID.randomUUID().toString();
+        sagaStateService.begin(refNumber, request.getAccountId(), account.getBalance(), null, null);
+
         Transaction txn = transactionRepository.save(Transaction.builder()
-                .referenceNumber(UUID.randomUUID().toString())
+                .referenceNumber(refNumber)
                 .sourceAccountId(request.getAccountId())
                 .transactionType(TransactionType.DEPOSIT)
                 .amount(request.getAmount())
@@ -89,9 +98,14 @@ public class TransactionService {
                 compensate(request.getAccountId(), account.getBalance(),
                         "deposit " + txn.getReferenceNumber());
             }
+            sagaStateService.rollback(refNumber);
             throw new SagaCompensationException(
                     "Deposit saga failed for account " + request.getAccountId(), e);
         }
+
+        // Joins the local tx: saga status flip commits atomically with
+        // the TRANSACTIONS/LEDGER/OUTBOX rows.
+        sagaStateService.complete(refNumber);
 
         log.info("Deposit {} completed: ${} to account {}, new balance: {}",
                 txn.getReferenceNumber(), request.getAmount(), request.getAccountId(), newBalance);
@@ -109,8 +123,11 @@ public class TransactionService {
                     request.getAccountId(), account.getBalance(), request.getAmount());
         }
 
+        String refNumber = UUID.randomUUID().toString();
+        sagaStateService.begin(refNumber, request.getAccountId(), account.getBalance(), null, null);
+
         Transaction txn = transactionRepository.save(Transaction.builder()
-                .referenceNumber(UUID.randomUUID().toString())
+                .referenceNumber(refNumber)
                 .sourceAccountId(request.getAccountId())
                 .transactionType(TransactionType.WITHDRAWAL)
                 .amount(request.getAmount())
@@ -134,9 +151,12 @@ public class TransactionService {
                 compensate(request.getAccountId(), account.getBalance(),
                         "withdrawal " + txn.getReferenceNumber());
             }
+            sagaStateService.rollback(refNumber);
             throw new SagaCompensationException(
                     "Withdrawal saga failed for account " + request.getAccountId(), e);
         }
+
+        sagaStateService.complete(refNumber);
 
         log.info("Withdrawal {} completed: ${} from account {}, new balance: {}",
                 txn.getReferenceNumber(), request.getAmount(), request.getAccountId(), newBalance);
@@ -165,8 +185,12 @@ public class TransactionService {
                     request.getSourceAccountId(), source.getBalance(), request.getAmount());
         }
 
+        String refNumber = UUID.randomUUID().toString();
+        sagaStateService.begin(refNumber, request.getSourceAccountId(), source.getBalance(),
+                request.getDestAccountId(), dest.getBalance());
+
         Transaction txn = transactionRepository.save(Transaction.builder()
-                .referenceNumber(UUID.randomUUID().toString())
+                .referenceNumber(refNumber)
                 .sourceAccountId(request.getSourceAccountId())
                 .destAccountId(request.getDestAccountId())
                 .transactionType(TransactionType.TRANSFER)
@@ -200,11 +224,14 @@ public class TransactionService {
             if (sourceDebited) {
                 compensate(request.getSourceAccountId(), source.getBalance(), saga + " (source reversal)");
             }
+            sagaStateService.rollback(refNumber);
             throw new SagaCompensationException(
                     "Transfer saga failed and was compensated: " + saga
                             + " (sourceDebited=" + sourceDebited
                             + ", destCredited=" + destCredited + ")", e);
         }
+
+        sagaStateService.complete(refNumber);
 
         log.info("Transfer {} completed: ${} from {} to {}",
                 txn.getReferenceNumber(), request.getAmount(),

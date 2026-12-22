@@ -54,6 +54,22 @@ escaped the DB transaction. `updateBalanceOrThrow` (L237-244) exists because the
 Deposit/withdrawal (`deposit`/`withdrawal` methods) use the same pattern with one remote step:
 if the balance update lands but the outbox write fails, restore the pre-saga balance.
 
+## Saga crash recovery (2026-12-22, closes quiz Q5)
+A JVM crash between a remote (Feign) balance update and the local commit used to split state
+(remote changed, local tx rolled back). Now:
+
+| Piece | Role |
+|---|---|
+|`db/migration/V4__create_tx_saga_states.sql` + `model/SagaState.java`|`TX_SAGA_STATES` row per saga: txRef, status (RUNNING/COMPLETED/ROLLED_BACK), pre-saga balance snapshots|
+|`SagaStateService.begin(txRef, src, srcOrig, dst, dstOrig)`|persists the saga row in its OWN committed tx (REQUIRES_NEW) — before any remote update|
+|`SagaStateService.complete(txRef)`|joins the local tx, so the status flip commits atomically with TRANSACTIONS/LEDGER/OUTBOX|
+|`SagaStateService.rollback(txRef)`|forced own tx (caller is rolling back anyway)|
+|Failure paths in `TransactionService`|call `rollback(txRef)` after compensation|
+|`SagaStateRecoveryRunner` (`@EventListener(ApplicationReadyEvent)`)|startup healing: RUNNING + no TRANSACTIONS row → restore remote accounts to pre-saga snapshot (idempotent absolute set) + mark ROLLED_BACK; RUNNING + local tx present → mark COMPLETED|
+
+Recovery assumption: the snapshot is the balance read at saga start; the restore is an absolute
+`updateBalance` set, so re-running is a no-op.
+
 ## Outbox — database, NOT cache. Why?
 `OUTBOX_EVENTS` is a **table in transaction-service's own PostgreSQL DB** (`V3` migration,
 `model/OutboxEvent.java`). The whole point is atomicity: TRANSACTIONS + LEDGER + OUTBOX commit or
@@ -72,11 +88,12 @@ between Kafka send and stamp — consumers dedupe on `referenceNumber`).
 3. `TransactionService.transfer()` → `updateBalanceOrThrow()` → `compensate()`
 4. `OutboxService.enqueue()` → `model/OutboxEvent.java` → `db/migration/V3...sql`
 5. `OutboxRelay.publishPending()` → `MqDispatchService.dispatchOrThrow()`
-6. Tests: `TransactionServiceTest` (compensation cases), `OutboxRelayTest` (publish/stamp/retry)
+6. Saga crash recovery: `SagaStateRecoveryRunner` → `SagaStateService` → `model/SagaState.java` → `V4` migration
+7. Tests: `TransactionServiceTest` (compensation cases), `OutboxRelayTest` (publish/stamp/retry), `SagaStateServiceTest` + `SagaStateRecoveryRunnerTest` (new)
 
 ## Self-check questions (answer out loud, no AI)
 1. Step 5 fails — what does the DB rollback fix, and what does it *not* fix?
 2. Why can't the outbox live in Redis?
 3. Crash after Kafka send, before `published_at` stamp — what happens, and who handles the duplicate?
 4. Why is this not textbook orchestration? What would a real orchestrator add (persisted saga state, commands/events per step, recovery)?
-5. Where is the remaining atomicity hole (crash between step 4/5 success and commit)?
+5. Where is the remaining atomicity hole (crash between step 4/5 success and commit)? **ANSWER (2026-12-22, resolved):** the hole is closed by the saga-intent table `TX_SAGA_STATES` + `SagaStateRecoveryRunner` — every saga writes its row (pre-saga balance snapshots) in its own committed tx before remote updates; on startup, RUNNING sagas without a TRANSACTIONS row get their remote balance changes rolled back to the snapshot and are marked ROLLED_BACK; RUNNING sagas whose local transaction did commit are marked COMPLETED.
